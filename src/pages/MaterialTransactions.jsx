@@ -10,6 +10,9 @@ const API_BASE_URL = "https://purple-premium-bread-backend.onrender.com/api";
 
 // Only this many rows are rendered per page — keeps the page fast with large history
 const PAGE_SIZE = 50;
+// Server-side pagination: rows fetched per request (the table has thousands of rows,
+// so fetching everything at once froze the page)
+const SERVER_PAGE_SIZE = 100;
 
 const getUserIdFromToken = () => {
     const token = localStorage.getItem('token');
@@ -35,6 +38,12 @@ const MaterialTransactions = () => {
     const [sortConfig, setSortConfig] = useState({ key: 'transaction_date', direction: 'descending' });
     const [showRestockModal, setShowRestockModal] = useState(false);
     const [currentPage, setCurrentPage] = useState(1);
+    // Server pagination info returned by the backend ({ page, limit, totalCount, totalPages });
+    // null = backend returned a legacy plain array
+    const [serverPagination, setServerPagination] = useState(null);
+    // Money accounts for the restock payment selector (money-out account)
+    const [moneyAccounts, setMoneyAccounts] = useState([]);
+    const [restockAccountId, setRestockAccountId] = useState('');
 
     const [restockFormData, setRestockFormData] = useState({
         raw_material_id: '',
@@ -82,17 +91,46 @@ const MaterialTransactions = () => {
         }
     };
 
+    // Fetch active money accounts for the restock "pay from" selector
+    const fetchMoneyAccounts = async () => {
+        try {
+            const response = await axios.get(`${API_BASE_URL}/money/accounts`, {
+                headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+            });
+            const active = (Array.isArray(response.data) ? response.data : [])
+                .filter(a => a.is_active !== false);
+            setMoneyAccounts(active);
+            if (active.length > 0) {
+                setRestockAccountId(String(active[0].id));
+            }
+        } catch (err) {
+            // Non-fatal: restock still works, backend will pick the default account
+            console.error('Error fetching money accounts:', err);
+        }
+    };
+
     // NOTE: fetches only run on page load and when the Apply button is clicked —
     // typing in the filter inputs no longer refetches the whole history each keystroke.
-    const fetchTransactions = useCallback(async (overrideFilters) => {
+    const fetchTransactions = useCallback(async (overrideFilters, page = 1) => {
         setLoading(true);
         setError('');
         try {
             const activeFilters = overrideFilters || filters;
-            const queryParams = new URLSearchParams(activeFilters).toString();
+            const queryParams = new URLSearchParams({
+                ...activeFilters,
+                page: String(page),
+                limit: String(SERVER_PAGE_SIZE),
+            }).toString();
             const response = await axios.get(`${API_BASE_URL}/material-transactions?${queryParams}`);
-            setTransactions(response.data);
-            setCurrentPage(1);
+            if (Array.isArray(response.data)) {
+                // Legacy fallback: backend without pagination support
+                setTransactions(response.data);
+                setServerPagination(null);
+            } else {
+                setTransactions(response.data.transactions || []);
+                setServerPagination(response.data.pagination || null);
+            }
+            setCurrentPage(page);
         } catch (err) {
             const errorMsg = 'Failed to load material transaction history. ' + (err.response?.data?.details || err.message);
             setError(errorMsg);
@@ -109,6 +147,7 @@ const MaterialTransactions = () => {
     useEffect(() => {
         fetchRawMaterials();
         fetchUsers();
+        fetchMoneyAccounts();
     }, []);
 
     // Initial load only — filter changes wait for the Apply button
@@ -124,6 +163,13 @@ const MaterialTransactions = () => {
             [name]: name === 'quantity_added' || name === 'unit_cost' ? parseFloat(value) : value,
         }));
     };
+
+    // The account the restock is paid from — method is derived from the account type
+    const selectedMoneyAccount = moneyAccounts.find(a => String(a.id) === String(restockAccountId));
+    const restockPaymentMethod = !selectedMoneyAccount
+        ? 'Cash'
+        : (selectedMoneyAccount.account_type === 'BANK' ? 'Bank Transfer' : 'Cash');
+    const restockTotalCost = (parseFloat(restockFormData.quantity_added) || 0) * (parseFloat(restockFormData.unit_cost) || 0);
 
     const handleRestockSubmit = async (e) => {
         e.preventDefault();
@@ -142,10 +188,15 @@ const MaterialTransactions = () => {
         }
 
         try {
-            const response = await axios.post(`${API_BASE_URL}/material-transactions/restock`, restockFormData, {
+            const payload = {
+                ...restockFormData,
+                payment_method: restockPaymentMethod,
+                money_account_id: restockAccountId ? Number(restockAccountId) : null,
+            };
+            const response = await axios.post(`${API_BASE_URL}/material-transactions/restock`, payload, {
                 headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
             });
-            const successMsg = `Restock of "${response.data.rawMaterial.name}" successful! New stock: ${response.data.rawMaterial.current_stock} ${response.data.rawMaterial.unit}`;
+            const successMsg = `Restock of "${response.data.rawMaterial.name}" successful! New stock: ${response.data.rawMaterial.current_stock} ${response.data.rawMaterial.unit}. Money out recorded on the Money page.`;
             setSuccessMessage(successMsg);
             // toast.success(successMsg);
             // toast(<CustomToast id="raw" type="success" message={successMsg} />);
@@ -234,13 +285,30 @@ const MaterialTransactions = () => {
         return 0;
     });
 
-    // Paginate client-side so thousands of rows never render at once (prevents page freeze)
-    const totalPages = Math.max(1, Math.ceil(sortedTransactions.length / PAGE_SIZE));
+    // Paginate so thousands of rows never render at once (prevents page freeze).
+    // With server pagination the backend already returns just one page of rows;
+    // the legacy array fallback still slices client-side.
+    const useServerPaging = serverPagination !== null;
+    const rowsPerPage = useServerPaging ? (serverPagination.limit || SERVER_PAGE_SIZE) : PAGE_SIZE;
+    const totalPages = useServerPaging
+        ? Math.max(1, serverPagination.totalPages || 1)
+        : Math.max(1, Math.ceil(sortedTransactions.length / PAGE_SIZE));
     const safePage = Math.min(currentPage, totalPages);
-    const paginatedTransactions = sortedTransactions.slice(
-        (safePage - 1) * PAGE_SIZE,
-        safePage * PAGE_SIZE
-    );
+    const paginatedTransactions = useServerPaging
+        ? sortedTransactions
+        : sortedTransactions.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+    const totalCount = useServerPaging
+        ? (serverPagination.totalCount ?? transactions.length)
+        : transactions.length;
+
+    const handlePageChange = (newPage) => {
+        if (useServerPaging) {
+            // Fetch the requested page from the server (filters stay the same)
+            fetchTransactions(null, newPage);
+        } else {
+            setCurrentPage(newPage);
+        }
+    };
 
     return (
         <div className="material-transactions-container">
@@ -270,7 +338,7 @@ const MaterialTransactions = () => {
                 <Modal.Body>
                     <Form onSubmit={handleRestockSubmit}>
                         <Row className="g-3">
-                            <Col md={12} lg={4}>
+                            <Col md={12} lg={3}>
                                 <Form.Group>
                                     <Form.Label>Raw Material *</Form.Label>
                                     <Form.Control
@@ -290,7 +358,7 @@ const MaterialTransactions = () => {
                                     </Form.Control>
                                 </Form.Group>
                             </Col>
-                            <Col md={12} lg={4}>
+                            <Col md={12} lg={3}>
                                 <Form.Group>
                                     <Form.Label>Quantity Added *</Form.Label>
                                     <Form.Control
@@ -306,7 +374,7 @@ const MaterialTransactions = () => {
                                     />
                                 </Form.Group>
                             </Col>
-                            <Col md={12} lg={4}>
+                            <Col md={12} lg={3}>
                                 <Form.Group>
                                     <Form.Label>Unit Cost (₦) *</Form.Label>
                                     <Form.Control
@@ -322,6 +390,33 @@ const MaterialTransactions = () => {
                                     />
                                 </Form.Group>
                             </Col>
+                            <Col md={12} lg={3}>
+                                <Form.Group>
+                                    <Form.Label>Pay From (Money Account)</Form.Label>
+                                    <Form.Control
+                                        as="select"
+                                        name="money_account_id"
+                                        value={restockAccountId}
+                                        onChange={(e) => setRestockAccountId(e.target.value)}
+                                        className="full-width-input"
+                                    >
+                                        {moneyAccounts.length === 0 && <option value="">Default account</option>}
+                                        {moneyAccounts.map(acc => (
+                                            <option key={acc.id} value={acc.id}>
+                                                {acc.name} ({acc.account_type === 'BANK' ? 'Bank Transfer' : 'Cash'})
+                                            </option>
+                                        ))}
+                                    </Form.Control>
+                                </Form.Group>
+                            </Col>
+                            {restockTotalCost > 0 && (
+                                <Col md={12}>
+                                    <Alert variant="info" className="mb-0 py-2">
+                                        Total cost: <strong>₦{restockTotalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                                        {' '}— recorded as money out ({restockPaymentMethod}{selectedMoneyAccount ? ` from ${selectedMoneyAccount.name}` : ''}) and shown on the Money page.
+                                    </Alert>
+                                </Col>
+                            )}
                             <Col md={12}>
                                 <Form.Group>
                                     <Form.Label>Notes (Optional)</Form.Label>
@@ -460,7 +555,7 @@ const MaterialTransactions = () => {
                         Transaction History
                     </h3>
                     <Badge bg="secondary" pill>
-                        {transactions.length} transactions
+                        {totalCount} transactions
                     </Badge>
                 </Card.Header>
                 <Card.Body>
@@ -511,7 +606,7 @@ const MaterialTransactions = () => {
                                 <tbody>
                                     {paginatedTransactions.map((transaction, index) => (
                                         <tr key={transaction.id}>
-                                            <td className="fw-bold serial-number">{(safePage - 1) * PAGE_SIZE + index + 1}</td>
+                                            <td className="fw-bold serial-number">{(safePage - 1) * rowsPerPage + index + 1}</td>
                                             <td className="fw-bold transaction-id">#{transaction.id}</td>
                                             <td className="transaction-date">
                                                 {new Date(transaction.transaction_date).toLocaleDateString()}
@@ -567,18 +662,18 @@ const MaterialTransactions = () => {
                                         variant="outline-secondary"
                                         size="sm"
                                         disabled={safePage <= 1}
-                                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                                        onClick={() => handlePageChange(safePage - 1)}
                                     >
                                         Previous
                                     </Button>
                                     <span style={{ fontSize: 13, color: '#6b7280' }}>
-                                        Page {safePage} of {totalPages} ({transactions.length} transactions)
+                                        Page {safePage} of {totalPages} ({totalCount} transactions)
                                     </span>
                                     <Button
                                         variant="outline-secondary"
                                         size="sm"
                                         disabled={safePage >= totalPages}
-                                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                                        onClick={() => handlePageChange(safePage + 1)}
                                     >
                                         Next
                                     </Button>
