@@ -31,6 +31,51 @@ const firstOfMonth = () => {
 };
 const today = () => format(new Date(), 'yyyy-MM-dd');
 
+// ---- Transaction detail modal helpers ----
+const detailLabelStyle = {
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    color: '#8a8496',
+    marginBottom: 2
+};
+const detailValueStyle = { fontSize: 13.5, fontWeight: 600, color: '#2d2440', wordBreak: 'break-word' };
+
+const DetailField = ({ label, value }) => (
+    <div style={{ minWidth: 0 }}>
+        <div style={detailLabelStyle}>{label}</div>
+        <div style={detailValueStyle}>{value !== undefined && value !== null && value !== '' ? value : '—'}</div>
+    </div>
+);
+
+const DetailSection = ({ title, children }) => (
+    <div style={{ marginTop: 16 }}>
+        <h4 style={{ margin: '0 0 8px', fontSize: 13, color: '#5b21b6', textTransform: 'uppercase', letterSpacing: 0.5 }}>{title}</h4>
+        {children}
+    </div>
+);
+
+const detailGridStyle = {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+    gap: '12px 16px'
+};
+
+const detailTableStyle = { width: '100%', borderCollapse: 'collapse', fontSize: 13 };
+const detailThStyle = { textAlign: 'left', padding: '6px 8px', background: '#f3eefc', border: '1px solid #e3dcf0' };
+const detailTdStyle = { padding: '6px 8px', border: '1px solid #eee8f6' };
+
+const DetailTable = ({ columns, rows }) => (
+    <div style={{ overflowX: 'auto' }}>
+        <table style={detailTableStyle}>
+            <thead>
+                <tr>{columns.map((c) => <th key={c} style={detailThStyle}>{c}</th>)}</tr>
+            </thead>
+            <tbody>{rows}</tbody>
+        </table>
+    </div>
+);
+
 const MoneyPage = () => {
     const [accounts, setAccounts] = useState([]);
     const [categories, setCategories] = useState({ IN: [], OUT: [] });
@@ -55,6 +100,29 @@ const MoneyPage = () => {
     const [transferModal, setTransferModal] = useState(false);
     const [accountModal, setAccountModal] = useState(null); // {} for create, account for edit
     const [saving, setSaving] = useState(false);
+
+    // Transaction detail drill-down (click a row in the ledger)
+    const [detail, setDetail] = useState(null); // { transaction, linked, reference }
+    const [detailLoading, setDetailLoading] = useState(false);
+
+    const openDetails = async (id) => {
+        setDetailLoading(true);
+        setDetail(null);
+        try {
+            const res = await api.get(`/money/transactions/${id}/details`);
+            setDetail(res.data);
+        } catch (err) {
+            toast.error(err.response?.data?.error || 'Failed to load transaction details.');
+            setDetailLoading(false);
+            return;
+        }
+        setDetailLoading(false);
+    };
+
+    const closeDetails = () => {
+        setDetail(null);
+        setDetailLoading(false);
+    };
 
     const [txnForm, setTxnForm] = useState({});
     const [transferForm, setTransferForm] = useState({});
@@ -471,7 +539,9 @@ const MoneyPage = () => {
                                 </thead>
                                 <tbody>
                                     {transactions.map((t) => (
-                                        <tr key={t.id}>
+                                        <tr key={t.id} className="money-row--clickable"
+                                            onClick={() => openDetails(t.id)}
+                                            title="Click to view full details">
                                             <td className="money-date">{fmtDate(t.transaction_date)}</td>
                                             <td>{t.account_name}</td>
                                             <td>
@@ -688,6 +758,209 @@ const MoneyPage = () => {
                             <button className="money-btn money-btn--primary" onClick={submitAccount} disabled={saving}>
                                 {saving ? 'Saving...' : accountModal.id ? 'Save Changes' : 'Create Account'}
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Transaction detail modal — click any ledger row to open the full breakdown */}
+            {(detailLoading || detail) && (
+                <div className="money-modal" onClick={closeDetails}>
+                    <div className="money-modal__content" style={{ maxWidth: 880, width: '95%' }}
+                        onClick={(e) => e.stopPropagation()}>
+                        <div className="money-modal__header">
+                            <h3>Transaction Details{detail?.transaction?.id ? ` — #${detail.transaction.id}` : ''}</h3>
+                            <button className="money-modal__close" onClick={closeDetails}><FiX /></button>
+                        </div>
+                        <div className="money-modal__body" style={{ display: 'block' }}>
+                            {detailLoading ? (
+                                <div className="money-loading"><div className="money-spinner"></div><p>Loading details...</p></div>
+                            ) : detail && (
+                                <>
+                                    <DetailSection title="Money transaction">
+                                        <div style={detailGridStyle}>
+                                            <DetailField label="Date" value={fmtDate(detail.transaction.transaction_date)} />
+                                            <DetailField label="Account"
+                                                value={`${detail.transaction.account_name} (${detail.transaction.account_type})`} />
+                                            <DetailField label="Direction" value={
+                                                <span className={`money-cat money-cat--${detail.transaction.direction.toLowerCase()}`}>
+                                                    {detail.transaction.direction === 'IN' ? 'Money In' : 'Money Out'}
+                                                </span>
+                                            } />
+                                            <DetailField label="Category"
+                                                value={categoryLabel(detail.transaction.direction, detail.transaction.category)} />
+                                            <DetailField label="Amount" value={
+                                                <span className={detail.transaction.direction === 'IN' ? 'in' : 'out'}
+                                                    style={{ fontSize: 15, fontWeight: 700 }}>
+                                                    {fmt(detail.transaction.amount)}
+                                                </span>
+                                            } />
+                                            <DetailField label="Payment method" value={detail.transaction.payment_method} />
+                                            <DetailField label="Recorded by" value={detail.transaction.recorded_by_name || 'System'} />
+                                            <DetailField label="Reference"
+                                                value={detail.transaction.reference_type
+                                                    ? `${detail.transaction.reference_type} #${detail.transaction.reference_id}`
+                                                    : '—'} />
+                                        </div>
+                                        {detail.transaction.description && (
+                                            <p style={{ marginTop: 10, fontSize: 13, color: '#4a4360' }}>
+                                                {detail.transaction.description}
+                                            </p>
+                                        )}
+                                    </DetailSection>
+
+                                    {/* All money legs of the same business document (split payments, transfers) */}
+                                    {detail.linked && detail.linked.length > 0 && (
+                                        <DetailSection title="Linked money movements (full payment breakdown)">
+                                            <DetailTable
+                                                columns={['Direction', 'Account', 'Method', 'Amount', 'Description']}
+                                                rows={detail.linked.map((l) => (
+                                                    <tr key={l.id}>
+                                                        <td style={detailTdStyle}>{l.direction === 'IN' ? 'In' : 'Out'}</td>
+                                                        <td style={detailTdStyle}>{l.account_name}</td>
+                                                        <td style={detailTdStyle}>{l.payment_method || '—'}</td>
+                                                        <td style={{ ...detailTdStyle, fontWeight: 700, color: l.direction === 'IN' ? '#047857' : '#b91c1c' }}>
+                                                            {fmt(l.amount)}
+                                                        </td>
+                                                        <td style={detailTdStyle}>{l.description || '—'}</td>
+                                                    </tr>
+                                                ))}
+                                            />
+                                        </DetailSection>
+                                    )}
+                                    {/* Sale reference: sale info + split breakdown + items */}
+                                    {detail.reference?.type === 'sale' && (
+                                        <DetailSection title={`Sale #${detail.reference.sale.id}`}>
+                                            <div style={detailGridStyle}>
+                                                <DetailField label="Sale date" value={fmtDate(detail.reference.sale.sale_date)} />
+                                                <DetailField label={detail.reference.sale.rider_name ? 'Rider' : 'Customer'}
+                                                    value={detail.reference.sale.rider_name || detail.reference.sale.customer_name || 'Walk-in customer'} />
+                                                <DetailField label="Cashier" value={detail.reference.sale.cashier_name} />
+                                                <DetailField label="Status" value={detail.reference.sale.status} />
+                                                <DetailField label="Payment method" value={detail.reference.sale.payment_method} />
+                                                <DetailField label="Total" value={fmt(detail.reference.sale.total_amount)} />
+                                                <DetailField label="Amount paid" value={fmt(detail.reference.sale.amount_paid)} />
+                                                <DetailField label="Balance due" value={fmt(detail.reference.sale.balance_due)} />
+                                                <DetailField label="Due date" value={detail.reference.sale.due_date ? fmtDate(detail.reference.sale.due_date) : '—'} />
+                                            </div>
+                                            {detail.reference.sale.note && (
+                                                <p style={{ marginTop: 8, fontSize: 13, color: '#4a4360' }}>Note: {detail.reference.sale.note}</p>
+                                            )}
+                                            {detail.reference.payment_splits && detail.reference.payment_splits.length > 0 && (
+                                                <div style={{ marginTop: 12 }}>
+                                                    <div style={detailLabelStyle}>Split payments</div>
+                                                    <DetailTable
+                                                        columns={['Payment method', 'Amount']}
+                                                        rows={detail.reference.payment_splits.map((sp, i) => (
+                                                            <tr key={i}>
+                                                                <td style={detailTdStyle}>{sp.payment_method}</td>
+                                                                <td style={{ ...detailTdStyle, fontWeight: 700 }}>{fmt(sp.amount)}</td>
+                                                            </tr>
+                                                        ))}
+                                                    />
+                                                </div>
+                                            )}
+                                            {detail.reference.items && detail.reference.items.length > 0 && (
+                                                <div style={{ marginTop: 12 }}>
+                                                    <div style={detailLabelStyle}>Items sold</div>
+                                                    <DetailTable
+                                                        columns={['Product', 'Qty', 'Price', 'Charged']}
+                                                        rows={detail.reference.items.map((it, i) => (
+                                                            <tr key={i}>
+                                                                <td style={detailTdStyle}>{it.product_name || '—'}</td>
+                                                                <td style={detailTdStyle}>{it.quantity}</td>
+                                                                <td style={detailTdStyle}>{fmt(it.price_at_sale)}</td>
+                                                                <td style={detailTdStyle}>{fmt(it.final_price ?? it.price_at_sale)}</td>
+                                                            </tr>
+                                                        ))}
+                                                    />
+                                                </div>
+                                            )}
+                                        </DetailSection>
+                                    )}
+
+                                    {/* Payment (debt settlement / rider remittance) reference */}
+                                    {detail.reference?.type === 'payment' && (
+                                        <DetailSection title={`Payment #${detail.reference.payment.id}`}>
+                                            <div style={detailGridStyle}>
+                                                <DetailField label="Payment date" value={fmtDate(detail.reference.payment.payment_date)} />
+                                                <DetailField label={detail.reference.payment.rider_name ? 'Rider' : 'Customer'}
+                                                    value={detail.reference.payment.rider_name || detail.reference.payment.customer_name} />
+                                                <DetailField label="Amount" value={fmt(detail.reference.payment.amount)} />
+                                                <DetailField label="Method" value={detail.reference.payment.payment_method} />
+                                                <DetailField label="Proof / reference"
+                                                    value={detail.reference.payment.proof || detail.reference.payment.payment_reference} />
+                                                <DetailField label="Type"
+                                                    value={detail.reference.payment.is_rider_payment ? 'Rider payment' : 'Customer payment'} />
+                                                <DetailField label="Linked sale"
+                                                    value={detail.reference.payment.sale_id ? `#${detail.reference.payment.sale_id}` : '—'} />
+                                            </div>
+                                        </DetailSection>
+                                    )}
+                                    {/* Expense reference */}
+                                    {detail.reference?.type === 'expense' && (
+                                        <DetailSection title={`Expense #${detail.reference.expense.id}`}>
+                                            <div style={detailGridStyle}>
+                                                <DetailField label="Expense type" value={detail.reference.expense.expense_type} />
+                                                <DetailField label="Category" value={detail.reference.expense.category} />
+                                                <DetailField label="Date" value={fmtDate(detail.reference.expense.expense_date)} />
+                                                <DetailField label="Amount" value={fmt(detail.reference.expense.amount)} />
+                                                <DetailField label="Method" value={detail.reference.expense.payment_method} />
+                                                <DetailField label="Reference no." value={detail.reference.expense.reference_number} />
+                                                <DetailField label="Recorded by" value={detail.reference.expense.recorded_by_name} />
+                                            </div>
+                                            {detail.reference.expense.description && (
+                                                <p style={{ marginTop: 8, fontSize: 13, color: '#4a4360' }}>{detail.reference.expense.description}</p>
+                                            )}
+                                        </DetailSection>
+                                    )}
+
+                                    {/* Salary payment reference */}
+                                    {detail.reference?.type === 'salary_payment' && (
+                                        <DetailSection title={`Salary payment #${detail.reference.salary.id}`}>
+                                            <div style={detailGridStyle}>
+                                                <DetailField label="Staff"
+                                                    value={`${detail.reference.salary.staff_name || '—'}${detail.reference.salary.staff_role ? ` (${detail.reference.salary.staff_role})` : ''}`} />
+                                                <DetailField label="Period" value={detail.reference.salary.salary_period} />
+                                                <DetailField label="Payment date" value={fmtDate(detail.reference.salary.payment_date)} />
+                                                <DetailField label="Base salary" value={fmt(detail.reference.salary.base_salary)} />
+                                                <DetailField label="Allowances" value={fmt(detail.reference.salary.allowances)} />
+                                                <DetailField label="Deductions" value={fmt(detail.reference.salary.deductions)} />
+                                                <DetailField label="Net paid" value={fmt(detail.reference.salary.net_amount)} />
+                                                <DetailField label="Method" value={detail.reference.salary.payment_method} />
+                                                <DetailField label="Reference" value={detail.reference.salary.payment_reference} />
+                                                <DetailField label="Paid by" value={detail.reference.salary.paid_by_name} />
+                                            </div>
+                                            {detail.reference.salary.notes && (
+                                                <p style={{ marginTop: 8, fontSize: 13, color: '#4a4360' }}>{detail.reference.salary.notes}</p>
+                                            )}
+                                        </DetailSection>
+                                    )}
+
+                                    {/* Raw material restock reference */}
+                                    {detail.reference?.type === 'material_transaction' && (
+                                        <DetailSection title={`Raw material transaction #${detail.reference.material.id}`}>
+                                            <div style={detailGridStyle}>
+                                                <DetailField label="Material" value={detail.reference.material.material_name} />
+                                                <DetailField label="Type" value={detail.reference.material.transaction_type} />
+                                                <DetailField label="Quantity"
+                                                    value={`${parseFloat(detail.reference.material.quantity_change).toLocaleString()} ${detail.reference.material.material_unit || ''}`} />
+                                                <DetailField label="Unit cost" value={fmt(detail.reference.material.unit_cost)} />
+                                                <DetailField label="Total cost"
+                                                    value={fmt(parseFloat(detail.reference.material.quantity_change) * parseFloat(detail.reference.material.unit_cost))} />
+                                                <DetailField label="Date" value={fmtDate(detail.reference.material.transaction_date)} />
+                                                <DetailField label="Recorded by" value={detail.reference.material.recorded_by_name} />
+                                            </div>
+                                            {detail.reference.material.notes && (
+                                                <p style={{ marginTop: 8, fontSize: 13, color: '#4a4360' }}>Notes: {detail.reference.material.notes}</p>
+                                            )}
+                                        </DetailSection>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                        <div className="money-modal__footer">
+                            <button className="money-btn money-btn--ghost" onClick={closeDetails}>Close</button>
                         </div>
                     </div>
                 </div>
