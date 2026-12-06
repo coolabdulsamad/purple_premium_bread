@@ -106,9 +106,12 @@ const RawMaterialManagement = () => {
         }
     };
 
+    // Initial load only — typing in the search/filter inputs must NOT refetch
+    // on every keystroke (that caused the page to freeze); the Apply button refetches.
     useEffect(() => {
         fetchRawMaterials();
-    }, [searchTerm, filterUnit, filterMinStock, filterMaxStock]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const handleChange = (e) => {
         const { name, value } = e.target;
