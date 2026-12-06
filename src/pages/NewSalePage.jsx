@@ -74,6 +74,8 @@ const emptyPayment = () => ({
   customer: null,
   amountPaid: 0,
   dueDate: "",
+  // Credit sale part-payment: how the upfront cash/bank portion was collected
+  upfrontPaymentMethod: "Cash",
   // Phase 5: split payments + advance wallet
   useSplit: false,
   splits: [{ method: "Cash", amount: "" }],
@@ -995,7 +997,6 @@ const NewSalePage = () => {
         return false;
       }
     }
-
     // --- Phase 5: split payment validation (splits cover the real-money part) ---
     const realMoneyPaid = Math.round((amountPaid - walletAmount) * 100) / 100;
     let paymentSplits = null;
@@ -1059,6 +1060,10 @@ const NewSalePage = () => {
       // Phase 5: split payments + wallet
       paymentSplits,
       walletAmountUsed: walletAmount,
+      // Credit sale part-payment method (Cash / Card / Bank Transfer)
+      upfrontPaymentMethod: cartToProcess.payment.paymentMethod === "Credit"
+        ? (cartToProcess.payment.upfrontPaymentMethod || "Cash")
+        : undefined,
       // Manual sale date (YYYY-MM-DD, defaults to today)
       saleDate,
     };
@@ -1894,6 +1899,38 @@ const NewSalePage = () => {
                               {" "}— Amount Paid includes any wallet balance used below.
                             </small>
                           </div>
+
+                          {/* How the upfront part-payment was collected (Cash / Card / Bank Transfer) */}
+                          {(Number(activeCart.payment.amountPaid) || 0) > 0 && (
+                            <div className="ppb-opt">
+                              <label>Paid Via (Part Payment)</label>
+                              <Form.Select
+                                value={activeCart.payment.upfrontPaymentMethod || "Cash"}
+                                onChange={(e) =>
+                                  setCarts((prev) =>
+                                    prev.map((c) =>
+                                      c.id === activeCart.id
+                                        ? {
+                                            ...c,
+                                            payment: {
+                                              ...c.payment,
+                                              upfrontPaymentMethod: e.target.value,
+                                            },
+                                          }
+                                        : c
+                                    )
+                                  )
+                                }
+                              >
+                                {SPLIT_METHODS.map((m) => (
+                                  <option key={m} value={m}>{m}</option>
+                                ))}
+                              </Form.Select>
+                              <small className="ppb-muted">
+                                The method used for the upfront part-payment of this credit sale.
+                              </small>
+                            </div>
+                          )}
 
                           <div className="ppb-opt">
                             <label>
