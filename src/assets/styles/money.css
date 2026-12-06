@@ -462,3 +462,7 @@
     .money-actions { width: 100%; }
     .money-actions .money-btn { flex: 1; justify-content: center; }
 }
+
+/* Clickable ledger rows open the transaction detail drill-down */
+.money-row--clickable { cursor: pointer; }
+.money-row--clickable:hover td { background: #f6f2fc; }
