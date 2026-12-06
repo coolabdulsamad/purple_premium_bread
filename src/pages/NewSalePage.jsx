@@ -997,6 +997,7 @@ const NewSalePage = () => {
         return false;
       }
     }
+
     // --- Phase 5: split payment validation (splits cover the real-money part) ---
     const realMoneyPaid = Math.round((amountPaid - walletAmount) * 100) / 100;
     let paymentSplits = null;
